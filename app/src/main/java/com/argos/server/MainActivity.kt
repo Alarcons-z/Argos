@@ -4,13 +4,16 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.StatFs
 import android.provider.Settings
-import android.view.View
 import android.widget.*
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -37,12 +40,7 @@ class MainActivity : Activity() {
             stopService(Intent(this, ServerService::class.java))
             info.postDelayed({ refresh() }, 500)
         }
-        btn("Generar código de vinculación") {
-            val t = Auth(this).newToken()
-            val tv = TextView(this).apply { text = t; setTextIsSelectable(true); setPadding(pad, pad, pad, pad) }
-            AlertDialog.Builder(this).setTitle("Código (se muestra una sola vez)").setView(tv)
-                .setMessage("Genera uno nuevo para invalidar el anterior.").setPositiveButton("Listo", null).show()
-        }
+        btn("Vincular teléfono (mostrar QR)") { showPairing(pad) }
         btn("Desactivar optimización de batería") {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         }
@@ -52,15 +50,35 @@ class MainActivity : Activity() {
 
     override fun onResume() { super.onResume(); refresh() }
 
+    private fun localIps(): List<String> =
+        NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .filter { !it.isLoopbackAddress && it is Inet4Address }.mapNotNull { it.hostAddress }
+
+    private fun showPairing(pad: Int) {
+        val token = Auth(this).newToken()
+        val ips = localIps()
+        val addr = (ips.firstOrNull { it.startsWith("100.") } ?: ips.firstOrNull() ?: "") + ":${ServerService.PORT}"
+        val payload = "argos://pair?a=$addr&c=$token"
+        val size = 640
+        val m = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, size, size)
+        val px = IntArray(size * size) { if (m.get(it % size, it / size)) Color.BLACK else Color.WHITE }
+        val bmp = Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
+        box.addView(ImageView(this).apply { setImageBitmap(bmp); adjustViewBounds = true })
+        box.addView(TextView(this).apply { text = "Dirección: $addr"; setTextIsSelectable(true); setPadding(0, pad / 2, 0, 0) })
+        AlertDialog.Builder(this).setTitle("Escanea esto con ARGOS Client")
+            .setMessage("Cada vez que lo generas se invalida el código anterior.")
+            .setView(box).setPositiveButton("Listo", null).show()
+    }
+
     private fun refresh() {
         Thread {
             val store = Store(this)
             val st = StatFs(store.root.path)
             val used = store.usedBytes()
-            val ips = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-                .filter { !it.isLoopbackAddress && it is Inet4Address }.joinToString("\n") { "  ${it.hostAddress}:${ServerService.PORT}" }
+            val ips = localIps().joinToString("\n") { "  $it:${ServerService.PORT}" }
             val txt = "Estado: ${if (ServerService.running) "ACTIVO" else "detenido"}\n" +
-                "Vinculado: ${if (Auth(this).hasToken()) "sí" else "no (genera un código)"}\n" +
+                "Vinculado: ${if (Auth(this).hasToken()) "sí" else "no (pulsa Vincular)"}\n" +
                 "Usado por ARGOS: ${mb(used)}\nLibre: ${mb(st.availableBytes)} de ${mb(st.totalBytes)}\n" +
                 "Carpeta: ${store.root.path}\nDirecciones:\n$ips"
             runOnUiThread { info.text = txt }
